@@ -6,7 +6,8 @@ import { Badge } from './ui'
 
 interface MetadataDisplayProps {
   metadataInfo: MetadataInfo | undefined
-  tokenIconUri: string
+  /** the icon's URL on each IPFS gateway in fallback order, or just its URL if it isn't on IPFS */
+  tokenIconUrls: string[]
   tokenType: string
   network: 'mainnet' | 'chipnet'
 }
@@ -29,7 +30,7 @@ function LinkIcon() {
   )
 }
 
-export function MetadataDisplay({ metadataInfo, tokenIconUri, tokenType, network }: MetadataDisplayProps) {
+export function MetadataDisplay({ metadataInfo, tokenIconUrls, tokenType, network }: MetadataDisplayProps) {
   const loadingMetadata = metadataInfo?.metaDataLocation === undefined
   const noMetadata = metadataInfo?.metaDataLocation === ""
   const tokenMetadata = metadataInfo?.tokenMetadata
@@ -38,16 +39,18 @@ export function MetadataDisplay({ metadataInfo, tokenIconUri, tokenType, network
     ? Object.keys(tokenMetadata.uris).filter(uri => uri !== "icon" && uri !== "image" && uri !== "web")
     : []
 
-  // Remember which icon URL failed to load, so an icon change while mounted gets a fresh try
-  const [failedIconUri, setFailedIconUri] = useState<string | null>(null)
+  // Remember which icon URLs failed to load: the next gateway's URL is tried, and an icon
+  // change while mounted gets a fresh try because its URLs are new
+  const [failedIconUrls, setFailedIconUrls] = useState<string[]>([])
+  const tokenIconUrl = tokenIconUrls.find(url => url && !failedIconUrls.includes(url))
 
-  const hasIcon = (tokenMetadata?.uris?.icon || tokenMetadata?.uris?.image) && tokenIconUri && failedIconUri !== tokenIconUri
+  const hasIcon = (tokenMetadata?.uris?.icon || tokenMetadata?.uris?.image) && tokenIconUrl
 
   return (
     <div className={`card ${styles.section}`}>
       <div className={styles.tokenHeader}>
         {hasIcon ? (
-          <img className="tokenImage" src={tokenIconUri} alt={tokenMetadata?.name ?? 'token icon'} onError={() => setFailedIconUri(tokenIconUri)} />
+          <img className="tokenImage" src={tokenIconUrl} alt={tokenMetadata?.name ?? 'token icon'} onError={() => setFailedIconUrls(failed => [...failed, tokenIconUrl])} />
         ) : (
           <div className="tokenImage" style={{ aspectRatio: '1 / 1', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '2rem', fontWeight: 700 }}>
             {(tokenMetadata?.name ?? '?').charAt(0).toUpperCase()}

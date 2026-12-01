@@ -310,6 +310,7 @@ describe('resolveRegistry', () => {
       tokenMetadata: { name: 'Test Token' },
       isSchemaValid: true,
       metadataHashMatch: true,
+      fetchedUrl: URL_,
       diagnostics: [],
     })
   })
@@ -356,7 +357,7 @@ describe('resolveRegistry', () => {
     const body = JSON.stringify({ identities: { ['ef'.repeat(32)]: { '2024-01-01T00:00:00Z': { name: 'Other' } } } })
     mockFetch(body)
     const result = await resolveRegistry(publicationFor(body), TOKEN_ID)
-    expect(result).toEqual({ metadataHashMatch: true, diagnostics: [] })
+    expect(result).toEqual({ metadataHashMatch: true, fetchedUrl: URL_, diagnostics: [] })
   })
 
   it('returns a schema-invalid snapshot with a schema_invalid diagnostic', async () => {
@@ -383,5 +384,69 @@ describe('resolveRegistry', () => {
     expect(result.metadataHashMatch).toBeUndefined()
     expect(result.tokenMetadata).toEqual({ name: 'Test Token' })
     expect(result.diagnostics).toEqual([])
+  })
+
+  describe('IPFS gateway fallback', () => {
+    const GATEWAYS = ['https://first.test/ipfs/', 'https://second.test/ipfs/']
+    const FIRST_URL = `${GATEWAYS[0]}${CID_V1}`
+    const SECOND_URL = `${GATEWAYS[1]}${CID_V1}`
+    const body = registryJson()
+    const ipfsPublication = publicationFor(body, { uris: [`ipfs://${CID_V1}`], httpsUrl: FIRST_URL, resolvedUri: `ipfs://${CID_V1}` })
+    /** fetch that answers each URL with the given response, or rejects with the given error */
+    const mockFetchByUrl = (answers: Record<string, Response | Error>) =>
+      vi.stubGlobal('fetch', vi.fn((url: string) => {
+        const answer = answers[url]
+        if (answer instanceof Response) return Promise.resolve(answer)
+        return Promise.reject(answer ?? new Error(`unexpected fetch of ${url}`))
+      }))
+
+    it('uses the first gateway when it answers, with a timeout on it', async () => {
+      mockFetchByUrl({ [FIRST_URL]: new Response(body) })
+      const result = await resolveRegistry(ipfsPublication, TOKEN_ID, GATEWAYS)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledWith(FIRST_URL, { signal: expect.any(AbortSignal) as AbortSignal })
+      expect(result).toMatchObject({ tokenMetadata: { name: 'Test Token' }, fetchedUrl: FIRST_URL, diagnostics: [] })
+    })
+
+    it('moves on to the next gateway when one is unreachable or times out', async () => {
+      mockFetchByUrl({
+        [FIRST_URL]: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+        [SECOND_URL]: new Response(body),
+      })
+      const result = await resolveRegistry(ipfsPublication, TOKEN_ID, GATEWAYS)
+      // the last gateway gets no timeout
+      expect(fetch).toHaveBeenLastCalledWith(SECOND_URL)
+      expect(result).toMatchObject({ tokenMetadata: { name: 'Test Token' }, metadataHashMatch: true, fetchedUrl: SECOND_URL, diagnostics: [] })
+    })
+
+    it('moves on to the next gateway on a non-2xx status, such as a bot challenge', async () => {
+      mockFetchByUrl({
+        [FIRST_URL]: new Response('Just a moment...', { status: 403, statusText: 'Forbidden' }),
+        [SECOND_URL]: new Response(body),
+      })
+      const result = await resolveRegistry(ipfsPublication, TOKEN_ID, GATEWAYS)
+      expect(result).toMatchObject({ tokenMetadata: { name: 'Test Token' }, fetchedUrl: SECOND_URL, diagnostics: [] })
+    })
+
+    it('reports the last gateway\'s failure and lists the skipped ones when all fail', async () => {
+      mockFetchByUrl({
+        [FIRST_URL]: new TypeError('Failed to fetch'),
+        [SECOND_URL]: new Response('Too Many Requests', { status: 429, statusText: 'Too Many Requests' }),
+      })
+      const result = await resolveRegistry(ipfsPublication, TOKEN_ID, GATEWAYS)
+      expect(result.tokenMetadata).toBeUndefined()
+      expect(result.diagnostics).toEqual([expect.objectContaining({ type: 'http_error', message: 'HTTP 429 when fetching metadata.' })])
+      expect(result.diagnostics[0]?.details).toBe(
+        `URL: ${SECOND_URL}\nStatus: 429 Too Many Requests\nSkipped gateways:\n${FIRST_URL}: Failed to fetch`
+      )
+    })
+
+    it('tries an https:// registry once, without a timeout', async () => {
+      mockFetchByUrl({ [URL_]: new TypeError('Failed to fetch') })
+      const result = await resolveRegistry(publicationFor(body), TOKEN_ID, GATEWAYS)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(fetch).toHaveBeenCalledWith(URL_)
+      expect(result.diagnostics).toEqual([expect.objectContaining({ type: 'fetch_failed', details: `URL: ${URL_}\nError: Failed to fetch` })])
+    })
   })
 })

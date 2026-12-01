@@ -5,7 +5,7 @@ import { queryGenesisInfo, queryIssuingUtxos, queryAuthchain, queryAllTokenHolde
 import { aggregateBurns, isKnownBurnLockingBytecode } from '@/utils/burns'
 import { countUniqueHolders, calculateTotalSupplyFT } from '@/utils/calculations'
 import { checkOtrVerified } from '@/utils/otrRegistry'
-import { sanitizeTokenId, ipfsToGatewayUrl } from '@/utils/utils'
+import { sanitizeTokenId, ipfsGatewayUrls } from '@/utils/utils'
 import { isBcmrOutput, resolveRegistry, selectLatestPublication, type RegistryResolution } from '@/utils/bcmr'
 import type { TokenInfo, ExtendedTokenInfo, MetadataInfo, ReservedSupplyUtxo, ElectrumVerification, BurnEntry } from '@/interfaces'
 import { EXAMPLE_TOKENS } from '@/constants'
@@ -182,6 +182,7 @@ export default function App() {
         httpsUrl = publication.httpsUrl
         metaDataLocation = publication.resolvedUri
         resolution = await resolveRegistry(publication, tokenId)
+        httpsUrl = resolution.fetchedUrl ?? httpsUrl
       } else if (diagnostic) {
         resolution.diagnostics.push(diagnostic)
       }
@@ -497,7 +498,7 @@ export default function App() {
   }
 
   const imageOrIconUri = metadataInfo?.tokenMetadata?.uris?.image ?? metadataInfo?.tokenMetadata?.uris?.icon
-  const tokenIconUri = imageOrIconUri ? ipfsToGatewayUrl(imageOrIconUri) : ""
+  const tokenIconUrls = imageOrIconUri ? ipfsGatewayUrls(imageOrIconUri) : []
 
   const showResults = tokenInfo && tokenInfo.validTokenCategory
   const compact = !!tokenInfo || isLoadingTokenInfo
@@ -597,7 +598,7 @@ export default function App() {
             <>
               <MetadataDisplay
                 metadataInfo={metadataInfo}
-                tokenIconUri={tokenIconUri}
+                tokenIconUrls={tokenIconUrls}
                 tokenType={getTokenType()}
                 network={tokenInfo.network}
               />

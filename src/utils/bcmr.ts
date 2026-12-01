@@ -1,7 +1,7 @@
 import { binToHex, binToUtf8, decodeAuthenticationInstructions, hexToBin, sha256 } from '@bitauth/libauth'
-import { IPFS_GATEWAY } from '@/constants'
+import { IPFS_GATEWAY, IPFS_GATEWAYS, IPFS_GATEWAY_TIMEOUT_MS } from '@/constants'
 import { IdentitySnapshotSchema } from './bcmrSchema'
-import { ipfsToGatewayUrl } from './utils'
+import { ipfsGatewayUrls, ipfsToGatewayUrl, isIpfsUri } from './utils'
 import type { AuthchainEntry, Diagnostic, TokenMetadata } from '@/interfaces'
 
 // BCMR implementation (CHIP-BCMR v2), see https://github.com/bitjson/chip-bcmr
@@ -189,44 +189,73 @@ export interface RegistryResolution {
   tokenMetadata?: TokenMetadata
   isSchemaValid?: boolean
   metadataHashMatch?: boolean
+  /** the URL the registry was fetched from, which for IPFS can be a fallback gateway */
+  fetchedUrl?: string
   diagnostics: Diagnostic[]
 }
 
 /**
  * Fetch the registry for a publication once, verify its content hash over the raw
  * bytes, then look up and schema-validate the current identity snapshot for tokenId.
+ * An ipfs:// registry is tried on each gateway in turn: one that fails, answers with a
+ * non-2xx status or is slower than IPFS_GATEWAY_TIMEOUT_MS is skipped for the next, and
+ * the last one gets as long as it takes. Diagnostics list the gateways that were skipped.
  */
-export async function resolveRegistry(publication: BcmrPublication, tokenId: string): Promise<RegistryResolution> {
+export async function resolveRegistry(
+  publication: BcmrPublication,
+  tokenId: string,
+  ipfsGateways: readonly string[] = IPFS_GATEWAYS
+): Promise<RegistryResolution> {
   const { httpsUrl, resolvedUri } = publication
   const diagnostics: Diagnostic[] = []
-  const isIpfs = resolvedUri.startsWith('ipfs://') || httpsUrl.includes('/ipfs/')
+  const isIpfsScheme = isIpfsUri(resolvedUri)
+  const isIpfs = isIpfsScheme || httpsUrl.includes('/ipfs/')
+  const urls = isIpfsScheme ? ipfsGatewayUrls(resolvedUri, ipfsGateways) : [httpsUrl]
 
-  let response: Response
-  let bytes: Uint8Array
-  try {
-    response = await fetch(httpsUrl)
-    bytes = new Uint8Array(await response.arrayBuffer())
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e)
-    diagnostics.push({
-      type: 'fetch_failed',
-      message: e instanceof TypeError
-        ? isIpfs
-          ? 'Unable to fetch metadata from IPFS gateway. The gateway may be down, slow, or the content may not be pinned.'
-          : 'Unable to fetch metadata from URL. This is likely a CORS issue — the server needs to include an Access-Control-Allow-Origin header.'
-        : `Failed to fetch metadata registry: ${message}`,
-      details: `URL: ${httpsUrl}\nError: ${message}`
-    })
-    return { diagnostics }
-  }
+  // "<url>: <reason>" for each gateway that was skipped
+  const skipped: string[] = []
+  const withSkipped = (details: string) =>
+    skipped.length > 0 ? `${details}\nSkipped gateways:\n${skipped.join('\n')}` : details
 
-  if (!response.ok) {
-    diagnostics.push({
-      type: 'http_error',
-      message: `HTTP ${response.status} when fetching metadata.`,
-      details: `URL: ${httpsUrl}\nStatus: ${response.status} ${response.statusText}`
-    })
-    return { diagnostics }
+  let fetchedUrl = httpsUrl
+  let bytes = new Uint8Array()
+  for (const [index, url] of urls.entries()) {
+    const isLastUrl = index === urls.length - 1
+    fetchedUrl = url
+    try {
+      // The timeout also covers reading the body
+      const response = isLastUrl ? await fetch(url) : await fetch(url, { signal: AbortSignal.timeout(IPFS_GATEWAY_TIMEOUT_MS) })
+      if (!response.ok) {
+        if (!isLastUrl) {
+          skipped.push(`${url}: HTTP ${response.status} ${response.statusText}`.trimEnd())
+          continue
+        }
+        diagnostics.push({
+          type: 'http_error',
+          message: `HTTP ${response.status} when fetching metadata.`,
+          details: withSkipped(`URL: ${url}\nStatus: ${response.status} ${response.statusText}`)
+        })
+        return { diagnostics }
+      }
+      bytes = new Uint8Array(await response.arrayBuffer())
+      break
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      if (!isLastUrl) {
+        skipped.push(`${url}: ${message}`)
+        continue
+      }
+      diagnostics.push({
+        type: 'fetch_failed',
+        message: e instanceof TypeError
+          ? isIpfs
+            ? 'Unable to fetch metadata from IPFS gateway. The gateway may be down, slow, or the content may not be pinned.'
+            : 'Unable to fetch metadata from URL. This is likely a CORS issue — the server needs to include an Access-Control-Allow-Origin header.'
+          : `Failed to fetch metadata registry: ${message}`,
+        details: withSkipped(`URL: ${url}\nError: ${message}`)
+      })
+      return { diagnostics }
+    }
   }
 
   // Hash the bytes as served: decoding to a string first would drop a BOM or
@@ -254,9 +283,9 @@ export async function resolveRegistry(publication: BcmrPublication, tokenId: str
       message: isIpfs
         ? 'IPFS gateway returned non-JSON content. The gateway may be returning an error page or the pinned content is not valid JSON.'
         : 'Server returned non-JSON content. The URL may be serving an HTML error page or Cloudflare challenge.',
-      details: `URL: ${httpsUrl}\nError: ${e instanceof Error ? e.message : String(e)}`
+      details: `URL: ${fetchedUrl}\nError: ${e instanceof Error ? e.message : String(e)}`
     })
-    return { metadataHashMatch, diagnostics }
+    return { metadataHashMatch, fetchedUrl, diagnostics }
   }
 
   const identityHistory = isRecord(registry) && isRecord(registry.identities) ? registry.identities[tokenId] : undefined
@@ -264,7 +293,7 @@ export async function resolveRegistry(publication: BcmrPublication, tokenId: str
   if (!isRecord(snapshot)) {
     // Registry was fetched but has no entry for this tokenId (typically: txid is not a token category)
     console.log('No metadata entry found for this tokenId in the resolved registry')
-    return { metadataHashMatch, diagnostics }
+    return { metadataHashMatch, fetchedUrl, diagnostics }
   }
 
   const validationResult = IdentitySnapshotSchema.safeParse(snapshot)
@@ -281,6 +310,7 @@ export async function resolveRegistry(publication: BcmrPublication, tokenId: str
     tokenMetadata: snapshot as TokenMetadata,
     isSchemaValid: validationResult.success,
     metadataHashMatch,
+    fetchedUrl,
     diagnostics
   }
 }

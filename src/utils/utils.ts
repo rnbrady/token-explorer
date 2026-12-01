@@ -1,4 +1,4 @@
-import { IPFS_GATEWAY } from '@/constants';
+import { IPFS_GATEWAY, IPFS_GATEWAYS } from '@/constants';
 
 // Pasted tokenIds often carry surrounding whitespace/newlines (or an "0x" prefix
 // copied from a block explorer), which would end up in the query and the URL.
@@ -27,4 +27,13 @@ export function ipfsToGatewayUrl(uri: string, gateway: string = IPFS_GATEWAY){
   const trimmed = uri.trim();
   const prefix = /^ipfs:\/\/(ipfs\/)?/i.exec(trimmed);
   return prefix ? gateway + trimmed.slice(prefix[0].length) : uri;
+}
+
+// The URLs to try for a URI, in order: one per gateway for an ipfs:// URI, otherwise the URI itself.
+export function ipfsGatewayUrls(uri: string, gateways: readonly string[] = IPFS_GATEWAYS){
+  return isIpfsUri(uri) ? gateways.map(gateway => ipfsToGatewayUrl(uri, gateway)) : [uri];
+}
+
+export function isIpfsUri(uri: string){
+  return /^ipfs:\/\//i.test(uri.trim());
 }
