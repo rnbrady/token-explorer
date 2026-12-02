@@ -6,12 +6,17 @@ import { binToHex, hash256, hexToBin } from "@bitauth/libauth";
 export const CHAINGRAPH_URL =
   import.meta.env.NEXT_PUBLIC_CHAINGRAPH_URL ?? "https://gql.chaingraph.pat.mn/v1/graphql";
 // IPFS gateways, tried in order for the BCMR registry and the token icon; links use the first.
-// filebase serves the content directly with CORS headers on the response instead of
-// redirecting to a subdomain gateway, which a fetch of the BCMR JSON needs. ipfs.io is
-// the fallback for when filebase is down or slow: it shares one backend with dweb.link,
-// w3s.link and nftstorage.link behind Cloudflare bot management, so on a challenged
-// connection every request gets a 403 challenge page, but most connections aren't challenged.
-export const IPFS_GATEWAYS = ["https://ipfs.filebase.io/ipfs/", "https://ipfs.io/ipfs/"] as const;
+// A fetch of the BCMR JSON needs a gateway that serves the content directly with CORS
+// headers, instead of redirecting to a subdomain gateway (as 4everland.io does) or
+// answering with a bot challenge. filebase and ipfs.pat.mn (a BCH community gateway) both
+// do. ipfs.io comes last: it shares one backend with dweb.link, w3s.link and nftstorage.link
+// behind Cloudflare bot management, so on a challenged connection every request gets a
+// 403 challenge page, but most connections aren't challenged.
+export const IPFS_GATEWAYS = [
+  "https://ipfs.filebase.io/ipfs/",
+  "https://ipfs.pat.mn/ipfs/",
+  "https://ipfs.io/ipfs/",
+] as const;
 export const IPFS_GATEWAY = IPFS_GATEWAYS[0];
 // filebase can hold a request open for a CID it doesn't have, rather than answering
 // with an error, so a registry fetch moves on to the next gateway after this long.
